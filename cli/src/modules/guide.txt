@@ -28,11 +28,11 @@ testnet KAS.
 
 `account create bip32 [<name>]` - Allows you to create additional HD wallet accounts linked to the default private key of your wallet.
 
-`account create bip32-p2sh [<name>]` - Creates a KIP-22 P2SH-P2PKH HD account linked to the selected private key.
+`account create bip32-p2sh-p2pkh [<name>]` - Creates a KIP-22 P2SH-P2PKH HD account linked to the selected private key. `bip32-p2sh` is accepted as a short alias.
 
-`account import mnemonic bip32-p2sh` - Imports a 24-word BIP39 mnemonic as a KIP-22 account.
+`account import mnemonic bip32-p2sh-p2pkh` - Imports a 24-word BIP39 mnemonic as a KIP-22 account. `bip32-p2sh` is accepted as a short alias.
 
-`account watch bip32-p2sh [<name>]` - Adds a watch-only KIP-22 account from its account-level extended public key.
+`account watch bip32-p2sh-p2pkh [<name>]` - Adds a watch-only KIP-22 account from its account-level extended public key. `bip32-p2sh` is accepted as a short alias.
 
 `address` - shows your selected account address
 
