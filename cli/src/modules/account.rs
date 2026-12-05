@@ -1,9 +1,25 @@
-use kaspa_wallet_core::account::BIP32_ACCOUNT_KIND;
-use kaspa_wallet_core::account::LEGACY_ACCOUNT_KIND;
-use kaspa_wallet_core::account::MULTISIG_ACCOUNT_KIND;
+use kaspa_wallet_core::account::{
+    BIP32_ACCOUNT_KIND, BIP32_P2SH_ACCOUNT_KIND, BIP32_P2SH_WATCH_ACCOUNT_KIND, BIP32_WATCH_ACCOUNT_KIND, LEGACY_ACCOUNT_KIND,
+    MULTISIG_ACCOUNT_KIND,
+};
 
 use crate::imports::*;
 use crate::wizards;
+
+fn parse_create_account_kind(kind: Option<&str>) -> Result<AccountKind> {
+    match kind {
+        Some(kind) => Ok(kind.parse::<AccountKind>()?),
+        None => Ok(BIP32_ACCOUNT_KIND.into()),
+    }
+}
+
+fn parse_watch_account_kind(kind: &str) -> Option<AccountKind> {
+    match kind {
+        "bip32" => Some(BIP32_WATCH_ACCOUNT_KIND.into()),
+        "bip32-p2sh" => Some(BIP32_P2SH_WATCH_ACCOUNT_KIND.into()),
+        _ => None,
+    }
+}
 
 #[derive(Default, Handler)]
 #[help("Account management operations")]
@@ -42,12 +58,10 @@ impl Account {
                 }
             }
             "create" => {
-                let account_kind = if argv.is_empty() {
-                    BIP32_ACCOUNT_KIND.into()
-                } else {
-                    let kind = argv.remove(0);
-                    kind.parse::<AccountKind>()?
-                };
+                let account_kind = parse_create_account_kind(argv.first().map(|kind| kind.as_str()))?;
+                if !argv.is_empty() {
+                    argv.remove(0);
+                }
 
                 let account_name = if argv.is_empty() {
                     None
@@ -147,7 +161,7 @@ impl Account {
                     }
                     "mnemonic" => {
                         if argv.is_empty() {
-                            tprintln!(ctx, "usage: 'account import mnemonic <bip32|legacy|multisig>'");
+                            tprintln!(ctx, "usage: 'account import mnemonic <bip32|bip32-p2sh|legacy|multisig>'");
                             tprintln!(ctx, "please specify the mnemonic type");
                             tprintln!(ctx, "please use 'legacy' for 12-word KDX and kaspanet web wallet mnemonics\r\n");
                             return Ok(());
@@ -157,7 +171,7 @@ impl Account {
                         let account_kind = account_kind.parse::<AccountKind>()?;
 
                         match account_kind.as_ref() {
-                            LEGACY_ACCOUNT_KIND | BIP32_ACCOUNT_KIND => {
+                            LEGACY_ACCOUNT_KIND | BIP32_ACCOUNT_KIND | BIP32_P2SH_ACCOUNT_KIND => {
                                 if !argv.is_empty() {
                                     tprintln!(ctx, "too many arguments: {}\r\n", argv.join(" "));
                                     return Ok(());
@@ -191,6 +205,10 @@ impl Account {
                     ctx.term().help(
                         &[
                             ("account watch bip32", "Import a extended public key for a watch-only bip32 account"),
+                            (
+                                "account watch bip32-p2sh [name]",
+                                "Import an extended public key for a watch-only KIP-22 P2SH-P2PKH account",
+                            ),
                             ("account watch multisig", "Import extended public keys for a watch-only multisig account"),
                         ],
                         None,
@@ -206,15 +224,16 @@ impl Account {
                 let account_name = account_name.as_deref();
 
                 match watch_kind.as_ref() {
-                    "bip32" => {
-                        wizards::account::bip32_watch(&ctx, account_name).await?;
+                    "bip32" | "bip32-p2sh" => {
+                        let account_kind = parse_watch_account_kind(&watch_kind).expect("matched watch account kind");
+                        wizards::account::bip32_watch(&ctx, account_name, account_kind).await?;
                     }
                     "multisig" => {
                         wizards::account::multisig_watch(&ctx, account_name).await?;
                     }
                     _ => {
                         tprintln!(ctx, "unknown account watch type: '{watch_kind}'");
-                        tprintln!(ctx, "supported watch types are: 'bip32' or 'multisig'\r\n");
+                        tprintln!(ctx, "supported watch types are: 'bip32', 'bip32-p2sh' or 'multisig'\r\n");
                         return Ok(());
                     }
                 }
@@ -250,7 +269,10 @@ impl Account {
     async fn display_help(self: Arc<Self>, ctx: Arc<KaspaCli>, _argv: Vec<String>) -> Result<()> {
         ctx.term().help(
             &[
-                ("create [<type>] [<name>]", "Create a new account (types: 'bip32' (default), 'legacy', 'multisig')"),
+                (
+                    "create [<type>] [<name>]",
+                    "Create a new account (types: 'bip32' (default), 'bip32-p2sh' (KIP-22), 'legacy', 'multisig')",
+                ),
                 (
                     "import <import-type> [<key-type> [extra keys]]",
                     "Import accounts from a private key using 24 or 12 word mnemonic or legacy data \
@@ -315,5 +337,27 @@ impl Account {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_create_defaults_to_bip32_p2pk() {
+        assert_eq!(parse_create_account_kind(None).unwrap().as_ref(), BIP32_ACCOUNT_KIND);
+    }
+
+    #[test]
+    fn account_create_accepts_kip22_p2sh_type() {
+        assert_eq!(parse_create_account_kind(Some("bip32-p2sh")).unwrap().as_ref(), BIP32_P2SH_ACCOUNT_KIND);
+    }
+
+    #[test]
+    fn account_watch_selects_matching_script_type() {
+        assert_eq!(parse_watch_account_kind("bip32").unwrap().as_ref(), BIP32_WATCH_ACCOUNT_KIND);
+        assert_eq!(parse_watch_account_kind("bip32-p2sh").unwrap().as_ref(), BIP32_P2SH_WATCH_ACCOUNT_KIND);
+        assert!(parse_watch_account_kind("multisig").is_none());
     }
 }

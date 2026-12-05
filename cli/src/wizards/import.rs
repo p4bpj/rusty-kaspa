@@ -3,7 +3,7 @@ use crate::error::Error;
 use crate::imports::*;
 use crate::result::Result;
 use kaspa_bip32::{Language, Mnemonic};
-use kaspa_wallet_core::account::{BIP32_ACCOUNT_KIND, LEGACY_ACCOUNT_KIND, MULTISIG_ACCOUNT_KIND};
+use kaspa_wallet_core::account::{BIP32_ACCOUNT_KIND, BIP32_P2SH_ACCOUNT_KIND, LEGACY_ACCOUNT_KIND, MULTISIG_ACCOUNT_KIND};
 use std::sync::Arc;
 
 pub async fn prompt_for_mnemonic(term: &Arc<Terminal>) -> Result<Vec<String>> {
@@ -34,6 +34,17 @@ pub async fn prompt_for_mnemonic(term: &Arc<Terminal>) -> Result<Vec<String>> {
     if words.len() > 24 { Err("Mnemonic must be 12 or 24 words".into()) } else { Ok(words) }
 }
 
+fn validate_mnemonic_length(account_kind: &AccountKind, length: usize) -> Result<()> {
+    match account_kind.as_ref() {
+        LEGACY_ACCOUNT_KIND if length != 12 => Err(Error::Custom(format!("wrong mnemonic length ({length})"))),
+        BIP32_ACCOUNT_KIND | BIP32_P2SH_ACCOUNT_KIND if length != 24 => {
+            Err(Error::Custom(format!("wrong mnemonic length ({length})")))
+        }
+        LEGACY_ACCOUNT_KIND | BIP32_ACCOUNT_KIND | BIP32_P2SH_ACCOUNT_KIND | MULTISIG_ACCOUNT_KIND => Ok(()),
+        _ => Err(Error::Custom("unsupported account kind".to_owned())),
+    }
+}
+
 pub(crate) async fn import_with_mnemonic(ctx: &Arc<KaspaCli>, account_kind: AccountKind, additional_xpubs: &[String]) -> Result<()> {
     let wallet = ctx.wallet();
 
@@ -49,13 +60,7 @@ pub(crate) async fn import_with_mnemonic(ctx: &Arc<KaspaCli>, account_kind: Acco
     let mnemonic = prompt_for_mnemonic(&term).await?;
     tprintln!(ctx);
     let length = mnemonic.len();
-    match account_kind.as_ref() {
-        LEGACY_ACCOUNT_KIND if length != 12 => Err(Error::Custom(format!("wrong mnemonic length ({length})"))),
-        BIP32_ACCOUNT_KIND if length != 24 => Err(Error::Custom(format!("wrong mnemonic length ({length})"))),
-
-        LEGACY_ACCOUNT_KIND | BIP32_ACCOUNT_KIND | MULTISIG_ACCOUNT_KIND => Ok(()),
-        _ => Err(Error::Custom("unsupported account kind".to_owned())),
-    }?;
+    validate_mnemonic_length(&account_kind, length)?;
 
     let payment_secret = if account_kind == LEGACY_ACCOUNT_KIND {
         None
@@ -121,4 +126,23 @@ pub(crate) async fn import_with_mnemonic(ctx: &Arc<KaspaCli>, account_kind: Acco
     tprintln!(ctx, "\naccount imported: {}\n", account.get_list_string()?);
     wallet.select(Some(&account)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kip22_mnemonic_import_requires_a_24_word_phrase() {
+        let account_kind: AccountKind = BIP32_P2SH_ACCOUNT_KIND.into();
+        assert!(validate_mnemonic_length(&account_kind, 24).is_ok());
+        assert!(validate_mnemonic_length(&account_kind, 12).is_err());
+    }
+
+    #[test]
+    fn p2pk_mnemonic_import_keeps_the_existing_24_word_rule() {
+        let account_kind: AccountKind = BIP32_ACCOUNT_KIND.into();
+        assert!(validate_mnemonic_length(&account_kind, 24).is_ok());
+        assert!(validate_mnemonic_length(&account_kind, 12).is_err());
+    }
 }
