@@ -16,6 +16,7 @@ use crate::imports::*;
 use crate::result::Result;
 use kaspa_bip32::{AddressType, DerivationPath, ExtendedPrivateKey, ExtendedPublicKey, Language, Mnemonic, SecretKeyExt};
 use kaspa_consensus_core::network::{NetworkType, NetworkTypeT};
+use kaspa_txscript::opcodes::codes::{OpCheckSig, OpData32};
 use kaspa_txscript::{
     extract_script_pub_key_address, multisig_redeem_script, multisig_redeem_script_ecdsa, pay_to_script_hash_script,
 };
@@ -509,6 +510,16 @@ pub fn create_address(
         return create_multisig_address(minimum_signatures, keys, prefix, ecdsa);
     }
 
+    if account_kind.map(|kind| kind == BIP32_P2SH_ACCOUNT_KIND || kind == BIP32_P2SH_WATCH_ACCOUNT_KIND).unwrap_or(false) {
+        if ecdsa {
+            return Err("KIP-22 supports Schnorr keys only".to_string().into());
+        }
+        let public_key = keys[0].x_only_public_key().0.serialize();
+        let redeem_script = std::iter::once(OpData32).chain(public_key).chain(std::iter::once(OpCheckSig)).collect::<Vec<_>>();
+        let script_public_key = pay_to_script_hash_script(&redeem_script);
+        return Ok(extract_script_pub_key_address(&script_public_key, prefix)?);
+    }
+
     if account_kind.map(|kind| kind == LEGACY_ACCOUNT_KIND).unwrap_or(false) {
         Ok(PubkeyDerivationManagerV0::create_address(&keys[0], prefix, ecdsa)?)
     } else {
@@ -528,6 +539,7 @@ pub async fn create_xpub_from_mnemonic(
     let (secret_key, attrs) = match account_kind.as_ref() {
         LEGACY_ACCOUNT_KIND => WalletDerivationManagerV0::derive_extended_key_from_master_key(xkey, false, account_index)?,
         MULTISIG_ACCOUNT_KIND => WalletDerivationManager::derive_extended_key_from_master_key(xkey, true, account_index)?,
+        BIP32_P2SH_ACCOUNT_KIND => WalletDerivationManager::derive_extended_key_from_master_key_with_purpose(xkey, 22, account_index)?,
         _ => WalletDerivationManager::derive_extended_key_from_master_key(xkey, false, account_index)?,
     };
 
@@ -545,6 +557,7 @@ pub async fn create_xpub_from_xprv(
         LEGACY_ACCOUNT_KIND => WalletDerivationManagerV0::derive_extended_key_from_master_key(xprv, false, account_index)?,
         MULTISIG_ACCOUNT_KIND => WalletDerivationManager::derive_extended_key_from_master_key(xprv, true, account_index)?,
         BIP32_ACCOUNT_KIND => WalletDerivationManager::derive_extended_key_from_master_key(xprv, false, account_index)?,
+        BIP32_P2SH_ACCOUNT_KIND => WalletDerivationManager::derive_extended_key_from_master_key_with_purpose(xprv, 22, account_index)?,
         _ => panic!("create_xpub_from_xprv not supported for account kind: {:?}", account_kind),
     };
 
@@ -562,6 +575,9 @@ pub fn build_derivate_path(
     match account_kind.as_ref() {
         LEGACY_ACCOUNT_KIND => Ok(WalletDerivationManagerV0::build_derivate_path(account_index, Some(address_type))?),
         BIP32_ACCOUNT_KIND => Ok(WalletDerivationManager::build_derivate_path(false, account_index, None, Some(address_type))?),
+        BIP32_P2SH_ACCOUNT_KIND => {
+            Ok(WalletDerivationManager::build_derivate_path_with_purpose(22, account_index, None, Some(address_type))?)
+        }
         MULTISIG_ACCOUNT_KIND => {
             Ok(WalletDerivationManager::build_derivate_path(true, account_index, Some(cosigner_index), Some(address_type))?)
         }
@@ -579,4 +595,35 @@ pub fn build_derivate_paths(
     let receive_path = build_derivate_path(account_kind, account_index, cosigner_index, AddressType::Receive)?;
     let change_path = build_derivate_path(account_kind, account_index, cosigner_index, AddressType::Change)?;
     Ok((receive_path, change_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_addresses::Version;
+
+    #[test]
+    fn test_p2sh_derivation_path_uses_kip22_purpose() {
+        let kind: AccountKind = BIP32_P2SH_ACCOUNT_KIND.into();
+        let path = build_derivate_path(&kind, 3, 0, AddressType::Receive).unwrap();
+        assert_eq!(path.to_string(), "m/22'/111111'/3'/0");
+
+        let change_path = build_derivate_path(&kind, 3, 0, AddressType::Change).unwrap();
+        assert_eq!(change_path.to_string(), "m/22'/111111'/3'/1");
+    }
+
+    #[test]
+    fn test_p2sh_address_commits_to_p2pkh_redeem_script() {
+        let secret_key = secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+        let public_key = secp256k1::PublicKey::from_secret_key_global(&secret_key);
+        let kind: AccountKind = BIP32_P2SH_ACCOUNT_KIND.into();
+
+        let address = create_address(1, vec![public_key], Prefix::Mainnet, false, Some(kind)).unwrap();
+        assert_eq!(address.version, Version::ScriptHash);
+
+        let x_only_public_key = public_key.x_only_public_key().0.serialize();
+        let redeem_script = std::iter::once(0x20).chain(x_only_public_key).chain(std::iter::once(0xac)).collect::<Vec<_>>();
+        let expected = extract_script_pub_key_address(&pay_to_script_hash_script(&redeem_script), Prefix::Mainnet).unwrap();
+        assert_eq!(address, expected);
+    }
 }

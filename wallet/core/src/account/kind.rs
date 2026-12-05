@@ -69,9 +69,11 @@ impl FromStr for AccountKind {
             match s.to_lowercase().as_str() {
                 "legacy" => Ok(LEGACY_ACCOUNT_KIND.into()),
                 "bip32" => Ok(BIP32_ACCOUNT_KIND.into()),
+                "bip32-p2sh" => Ok(BIP32_P2SH_ACCOUNT_KIND.into()),
                 "multisig" => Ok(MULTISIG_ACCOUNT_KIND.into()),
                 "keypair" => Ok(KEYPAIR_ACCOUNT_KIND.into()),
                 "bip32watch" => Ok(BIP32_WATCH_ACCOUNT_KIND.into()),
+                "bip32-p2sh-watch" => Ok(BIP32_P2SH_WATCH_ACCOUNT_KIND.into()),
                 _ => Err(Error::InvalidAccountKind),
             }
         }

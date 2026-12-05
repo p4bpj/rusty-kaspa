@@ -683,6 +683,17 @@ impl Wallet {
                 let PrvKeyDataArgs { prv_key_data_id, payment_secret } = prv_key_data_args;
                 self.create_account_bip32(wallet_secret, prv_key_data_id, payment_secret.as_ref(), account_args).await?
             }
+            AccountCreateArgs::Bip32P2sh { prv_key_data_args, account_args } => {
+                let PrvKeyDataArgs { prv_key_data_id, payment_secret } = prv_key_data_args;
+                self.create_account_bip32_with_kind(
+                    wallet_secret,
+                    prv_key_data_id,
+                    payment_secret.as_ref(),
+                    account_args,
+                    BIP32_P2SH_ACCOUNT_KIND.into(),
+                )
+                .await?
+            }
             AccountCreateArgs::Legacy { prv_key_data_id, account_name } => {
                 self.create_account_legacy(wallet_secret, prv_key_data_id, account_name).await?
             }
@@ -690,6 +701,9 @@ impl Wallet {
                 self.create_account_multisig(wallet_secret, prv_key_data_args, additional_xpub_keys, name, minimum_signatures).await?
             }
             AccountCreateArgs::Bip32Watch { account_args } => self.create_account_bip32_watch(wallet_secret, account_args).await?,
+            AccountCreateArgs::Bip32P2shWatch { account_args } => {
+                self.create_account_bip32_watch_with_kind(wallet_secret, account_args, BIP32_P2SH_WATCH_ACCOUNT_KIND.into()).await?
+            }
             AccountCreateArgs::Keypair { prv_key_data_id, account_name, ecdsa } => {
                 self.create_account_keypair(wallet_secret, None, prv_key_data_id, account_name, ecdsa).await?
             }
@@ -786,6 +800,18 @@ impl Wallet {
         payment_secret: Option<&Secret>,
         account_args: AccountCreateArgsBip32,
     ) -> Result<Arc<dyn Account>> {
+        self.create_account_bip32_with_kind(wallet_secret, prv_key_data_id, payment_secret, account_args, BIP32_ACCOUNT_KIND.into())
+            .await
+    }
+
+    pub async fn create_account_bip32_with_kind(
+        self: &Arc<Wallet>,
+        wallet_secret: &Secret,
+        prv_key_data_id: PrvKeyDataId,
+        payment_secret: Option<&Secret>,
+        account_args: AccountCreateArgsBip32,
+        account_kind: AccountKind,
+    ) -> Result<Arc<dyn Account>> {
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -805,16 +831,18 @@ impl Wallet {
 
             accounts
                 .into_iter()
-                .filter(|a| a.as_ref().ok().and_then(|(a, _)| (a.kind == BIP32_ACCOUNT_KIND).then_some(true)).unwrap_or(false))
+                .filter(|a| a.as_ref().ok().and_then(|(a, _)| (a.kind == account_kind).then_some(true)).unwrap_or(false))
                 .collect::<Vec<_>>()
                 .len() as u64
         };
 
-        let xpub_key = prv_key_data.create_xpub(payment_secret, BIP32_ACCOUNT_KIND.into(), account_index).await?;
+        let xpub_key = prv_key_data.create_xpub(payment_secret, account_kind, account_index).await?;
         let xpub_keys = Arc::new(vec![xpub_key]);
 
-        let account: Arc<dyn Account> =
-            Arc::new(bip32::Bip32::try_new(self, account_name, prv_key_data.id, account_index, xpub_keys, false).await?);
+        let account: Arc<dyn Account> = Arc::new(
+            bip32::Bip32::try_new_with_kind(self, account_name, prv_key_data.id, account_index, xpub_keys, false, account_kind)
+                .await?,
+        );
 
         if account_store.load_single(account.id()).await?.is_some() {
             return Err(Error::AccountAlreadyExists(*account.id()));
@@ -831,6 +859,15 @@ impl Wallet {
         wallet_secret: &Secret,
         account_args: AccountCreateArgsBip32Watch,
     ) -> Result<Arc<dyn Account>> {
+        self.create_account_bip32_watch_with_kind(wallet_secret, account_args, BIP32_WATCH_ACCOUNT_KIND.into()).await
+    }
+
+    pub async fn create_account_bip32_watch_with_kind(
+        self: &Arc<Wallet>,
+        wallet_secret: &Secret,
+        account_args: AccountCreateArgsBip32Watch,
+        account_kind: AccountKind,
+    ) -> Result<Arc<dyn Account>> {
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let AccountCreateArgsBip32Watch { account_name, xpub_keys } = account_args;
@@ -844,7 +881,8 @@ impl Wallet {
                 .collect::<Result<Vec<_>>>()?,
         );
 
-        let account: Arc<dyn Account> = Arc::new(bip32watch::Bip32Watch::try_new(self, account_name, xpub_keys, false).await?);
+        let account: Arc<dyn Account> =
+            Arc::new(bip32watch::Bip32Watch::try_new_with_kind(self, account_name, xpub_keys, false, account_kind).await?);
 
         if account_store.load_single(account.id()).await?.is_some() {
             return Err(Error::AccountAlreadyExists(*account.id()));
@@ -999,14 +1037,15 @@ impl Wallet {
         let storage_descriptor = self.inner.store.location()?;
         let mnemonic = Mnemonic::random(mnemonic_phrase_word_count, Default::default())?;
         let account_index = 0;
+        let account_kind = account_kind.unwrap_or(BIP32_ACCOUNT_KIND.into());
         let prv_key_data = PrvKeyData::try_from_mnemonic(mnemonic.clone(), payment_secret.as_ref(), encryption_kind, None)?;
-        let xpub_key = prv_key_data
-            .create_xpub(payment_secret.as_ref(), account_kind.unwrap_or(BIP32_ACCOUNT_KIND.into()), account_index)
-            .await?;
+        let xpub_key = prv_key_data.create_xpub(payment_secret.as_ref(), account_kind, account_index).await?;
         let xpub_keys = Arc::new(vec![xpub_key]);
 
-        let account: Arc<dyn Account> =
-            Arc::new(bip32::Bip32::try_new(self, account_name, prv_key_data.id, account_index, xpub_keys, false).await?);
+        let account: Arc<dyn Account> = Arc::new(
+            bip32::Bip32::try_new_with_kind(self, account_name, prv_key_data.id, account_index, xpub_keys, false, account_kind)
+                .await?,
+        );
 
         let prv_key_data_store = self.inner.store.as_prv_key_data_store()?;
         prv_key_data_store.store(wallet_secret, prv_key_data).await?;
@@ -1558,13 +1597,16 @@ impl Wallet {
         }
         // let mut is_legacy = false;
         let account: Arc<dyn Account> = match account_kind.as_ref() {
-            BIP32_ACCOUNT_KIND => {
+            BIP32_ACCOUNT_KIND | BIP32_P2SH_ACCOUNT_KIND => {
                 let account_index = 0;
                 let xpub_key = prv_key_data.create_xpub(payment_secret, account_kind, account_index).await?;
                 let xpub_keys = Arc::new(vec![xpub_key]);
                 let ecdsa = false;
                 // ---
-                Arc::new(bip32::Bip32::try_new(self, None, prv_key_data.id, account_index, xpub_keys, ecdsa).await?)
+                Arc::new(
+                    bip32::Bip32::try_new_with_kind(self, None, prv_key_data.id, account_index, xpub_keys, ecdsa, account_kind)
+                        .await?,
+                )
             }
             LEGACY_ACCOUNT_KIND => Arc::new(legacy::Legacy::try_new(self, None, prv_key_data.id).await?),
             _ => {
@@ -1615,6 +1657,41 @@ impl Wallet {
         address_scan_extent: u32,
         account_scan_extent: u32,
     ) -> Result<u32> {
+        self.scan_bip44_accounts_with_kind(
+            bip39_mnemonic,
+            bip39_passphrase,
+            address_scan_extent,
+            account_scan_extent,
+            BIP32_ACCOUNT_KIND.into(),
+        )
+        .await
+    }
+
+    pub async fn scan_bip44_p2sh_accounts(
+        self: &Arc<Self>,
+        bip39_mnemonic: Secret,
+        bip39_passphrase: Option<Secret>,
+        address_scan_extent: u32,
+        account_scan_extent: u32,
+    ) -> Result<u32> {
+        self.scan_bip44_accounts_with_kind(
+            bip39_mnemonic,
+            bip39_passphrase,
+            address_scan_extent,
+            account_scan_extent,
+            BIP32_P2SH_ACCOUNT_KIND.into(),
+        )
+        .await
+    }
+
+    async fn scan_bip44_accounts_with_kind(
+        self: &Arc<Self>,
+        bip39_mnemonic: Secret,
+        bip39_passphrase: Option<Secret>,
+        address_scan_extent: u32,
+        account_scan_extent: u32,
+        account_kind: AccountKind,
+    ) -> Result<u32> {
         let bip39_mnemonic = std::str::from_utf8(bip39_mnemonic.as_ref()).map_err(|_| Error::InvalidMnemonicPhrase)?;
         let mnemonic = Mnemonic::new(bip39_mnemonic, Language::English)?;
 
@@ -1626,15 +1703,15 @@ impl Wallet {
         let mut account_index = 0;
 
         while account_index < last_account_index + account_scan_extent {
-            let xpub_key =
-                prv_key_data.create_xpub(bip39_passphrase.as_ref(), BIP32_ACCOUNT_KIND.into(), account_index as u64).await?;
+            let xpub_key = prv_key_data.create_xpub(bip39_passphrase.as_ref(), account_kind, account_index as u64).await?;
             let xpub_keys = Arc::new(vec![xpub_key]);
             let ecdsa = false;
             // ---
 
-            let addresses = bip32::Bip32::try_new(self, None, prv_key_data.id, account_index as u64, xpub_keys, ecdsa)
-                .await?
-                .get_address_range_for_scan(0..address_scan_extent)?;
+            let addresses =
+                bip32::Bip32::try_new_with_kind(self, None, prv_key_data.id, account_index as u64, xpub_keys, ecdsa, account_kind)
+                    .await?
+                    .get_address_range_for_scan(0..address_scan_extent)?;
             if self.rpc_api().get_utxos_by_addresses(addresses).await?.is_not_empty() {
                 last_account_index = account_index;
             }
@@ -1725,13 +1802,23 @@ impl Wallet {
         mnemonic_phrase: Option<&Secret>,
         guard: &WalletGuard<'_>,
     ) -> Result<AccountDescriptor> {
-        if kind != BIP32_ACCOUNT_KIND {
+        if kind != BIP32_ACCOUNT_KIND && kind != BIP32_P2SH_ACCOUNT_KIND {
             return Err(Error::custom("Account kind is not supported"));
         }
 
-        let account = self.store().as_account_store()?.iter(None).await?.next().await;
+        let mut accounts = self.store().as_account_store()?.iter(None).await?;
+        let account = loop {
+            match accounts.next().await {
+                Some(Ok((stored_account, stored_metadata))) if stored_account.kind == kind => {
+                    break Some((stored_account, stored_metadata));
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(error)) => return Err(error),
+                None => break None,
+            }
+        };
 
-        if let Some(Ok((stored_account, stored_metadata))) = account {
+        if let Some((stored_account, stored_metadata)) = account {
             let account_descriptor = try_load_account(&self, stored_account, stored_metadata).await?.descriptor()?;
             Ok(account_descriptor)
         } else {
@@ -1748,7 +1835,11 @@ impl Wallet {
             self.store().batch().await?;
             let prv_key_data_id = self.clone().create_prv_key_data(wallet_secret, prv_key_data_args).await?;
 
-            let account_create_args = AccountCreateArgs::new_bip32(prv_key_data_id, payment_secret.cloned(), None, None);
+            let account_create_args = if kind == BIP32_P2SH_ACCOUNT_KIND {
+                AccountCreateArgs::new_bip32_p2sh(prv_key_data_id, payment_secret.cloned(), None, None)
+            } else {
+                AccountCreateArgs::new_bip32(prv_key_data_id, payment_secret.cloned(), None, None)
+            };
 
             let account = self.clone().create_account(wallet_secret, account_create_args, false, guard).await?;
 

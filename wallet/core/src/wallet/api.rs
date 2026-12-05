@@ -305,11 +305,17 @@ impl WalletApi for super::Wallet {
     }
 
     async fn accounts_discovery_call(self: Arc<Self>, request: AccountsDiscoveryRequest) -> Result<AccountsDiscoveryResponse> {
-        let AccountsDiscoveryRequest { discovery_kind: _, address_scan_extent, account_scan_extent, bip39_passphrase, bip39_mnemonic } =
+        let AccountsDiscoveryRequest { discovery_kind, address_scan_extent, account_scan_extent, bip39_passphrase, bip39_mnemonic } =
             request;
 
-        let last_account_index_found =
-            self.scan_bip44_accounts(bip39_mnemonic, bip39_passphrase, address_scan_extent, account_scan_extent).await?;
+        let last_account_index_found = match discovery_kind {
+            AccountsDiscoveryKind::Bip44 => {
+                self.scan_bip44_accounts(bip39_mnemonic, bip39_passphrase, address_scan_extent, account_scan_extent).await?
+            }
+            AccountsDiscoveryKind::Bip44P2sh => {
+                self.scan_bip44_p2sh_accounts(bip39_mnemonic, bip39_passphrase, address_scan_extent, account_scan_extent).await?
+            }
+        };
 
         Ok(AccountsDiscoveryResponse { last_account_index_found })
     }

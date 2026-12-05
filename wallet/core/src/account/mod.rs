@@ -452,12 +452,13 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let signer = Arc::new(PSKBSigner::new(self.clone().as_dyn_arc(), keydata.clone(), payment_secret.clone()));
 
         let network_id = self.wallet().clone().network_id()?;
+        let p2sh_p2pkh = self.account_kind() == BIP32_P2SH_ACCOUNT_KIND;
         let (derivation_path, key_fingerprint) = if self.account_kind() == KEYPAIR_ACCOUNT_KIND {
             // let secret_key = keydata.as_secret_key(payment_secret.as_ref())?.ok_or(Error::Custom(format!("Private key not found for account")))?;
             // (None, secp256k1::PublicKey::from_secret_key_global(&secret_key).fingerprint())
             (None, None)
         } else {
-            let derivation = self.as_derivation_capable()?;
+            let derivation = self.clone().as_derivation_capable()?;
 
             let (derivation_path, _) =
                 build_derivate_paths(&derivation.account_kind(), derivation.account_index(), derivation.cosigner_index())?;
@@ -466,7 +467,8 @@ pub trait Account: AnySync + Send + Sync + 'static {
             (Some(derivation_path), Some(key_fingerprint))
         };
 
-        match pskb_signer_for_address(bundle, signer, network_id, sign_for_address, derivation_path, key_fingerprint).await {
+        match pskb_signer_for_address(bundle, signer, network_id, sign_for_address, derivation_path, key_fingerprint, p2sh_p2pkh).await
+        {
             Ok(signer) => Ok(signer),
             Err(e) => Err(Error::from(e.to_string())),
         }

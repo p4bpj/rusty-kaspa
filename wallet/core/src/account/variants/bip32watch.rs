@@ -7,6 +7,7 @@ use crate::derivation::{AddressDerivationManager, AddressDerivationManagerTrait}
 use crate::imports::*;
 
 pub const BIP32_WATCH_ACCOUNT_KIND: &str = "kaspa-bip32-watch-standard";
+pub const BIP32_P2SH_WATCH_ACCOUNT_KIND: &str = "kaspa-bip32-watch-p2sh-p2pkh";
 
 pub struct Ctor {}
 
@@ -83,24 +84,33 @@ pub struct Bip32Watch {
     inner: Arc<Inner>,
     xpub_keys: ExtendedPublicKeys,
     ecdsa: bool,
+    kind: AccountKind,
     derivation: Arc<AddressDerivationManager>,
 }
 
 impl Bip32Watch {
     pub async fn try_new(wallet: &Arc<Wallet>, name: Option<String>, xpub_keys: ExtendedPublicKeys, ecdsa: bool) -> Result<Self> {
+        Self::try_new_with_kind(wallet, name, xpub_keys, ecdsa, BIP32_WATCH_ACCOUNT_KIND.into()).await
+    }
+
+    pub async fn try_new_with_kind(
+        wallet: &Arc<Wallet>,
+        name: Option<String>,
+        xpub_keys: ExtendedPublicKeys,
+        ecdsa: bool,
+        kind: AccountKind,
+    ) -> Result<Self> {
         let settings = AccountSettings { name, ..Default::default() };
 
         let public_key = xpub_keys.first().ok_or_else(|| Error::Bip32WatchXpubRequired)?.public_key();
 
-        let (id, storage_key) = make_account_hashes(from_bip32_watch(public_key));
+        let (id, storage_key) = make_account_hashes(from_bip32_watch_kind(public_key, &kind));
 
         let inner = Arc::new(Inner::new(wallet, id, storage_key, settings));
 
-        let derivation =
-            AddressDerivationManager::new(wallet, BIP32_WATCH_ACCOUNT_KIND.into(), &xpub_keys, ecdsa, 0, None, 1, Default::default())
-                .await?;
+        let derivation = AddressDerivationManager::new(wallet, kind, &xpub_keys, ecdsa, 0, None, 1, Default::default()).await?;
 
-        Ok(Self { inner, xpub_keys, ecdsa, derivation })
+        Ok(Self { inner, xpub_keys, ecdsa, kind, derivation })
     }
 
     pub async fn try_load(wallet: &Arc<Wallet>, storage: &AccountStorage, meta: Option<Arc<AccountMetadata>>) -> Result<Self> {
@@ -109,19 +119,11 @@ impl Bip32Watch {
         let Payload { xpub_keys, ecdsa, .. } = storable;
         let address_derivation_indexes = meta.and_then(|meta| meta.address_derivation_indexes()).unwrap_or_default();
 
-        let derivation = AddressDerivationManager::new(
-            wallet,
-            BIP32_WATCH_ACCOUNT_KIND.into(),
-            &xpub_keys,
-            ecdsa,
-            0,
-            None,
-            1,
-            address_derivation_indexes,
-        )
-        .await?;
+        let kind = storage.kind;
+        let derivation =
+            AddressDerivationManager::new(wallet, kind, &xpub_keys, ecdsa, 0, None, 1, address_derivation_indexes).await?;
 
-        Ok(Self { inner, xpub_keys, ecdsa, derivation })
+        Ok(Self { inner, xpub_keys, ecdsa, kind, derivation })
     }
 
     pub fn get_address_range_for_scan(&self, range: std::ops::Range<u32>) -> Result<Vec<Address>> {
@@ -142,7 +144,7 @@ impl Account for Bip32Watch {
     }
 
     fn account_kind(&self) -> AccountKind {
-        BIP32_WATCH_ACCOUNT_KIND.into()
+        self.kind
     }
 
     fn feature(&self) -> Option<String> {
@@ -199,14 +201,7 @@ impl Account for Bip32Watch {
         let settings = self.context().settings.clone();
         let storable = Payload::new(self.xpub_keys.clone(), self.ecdsa);
 
-        let storage = AccountStorage::try_new(
-            BIP32_WATCH_ACCOUNT_KIND.into(),
-            self.id(),
-            self.storage_key(),
-            AssocPrvKeyDataIds::None,
-            settings,
-            storable,
-        )?;
+        let storage = AccountStorage::try_new(self.kind, self.id(), self.storage_key(), AssocPrvKeyDataIds::None, settings, storable)?;
 
         Ok(storage)
     }
@@ -218,7 +213,7 @@ impl Account for Bip32Watch {
 
     fn descriptor(&self) -> Result<AccountDescriptor> {
         let descriptor = AccountDescriptor::new(
-            BIP32_WATCH_ACCOUNT_KIND.into(),
+            self.kind,
             *self.id(),
             self.name(),
             self.balance(),
@@ -228,8 +223,14 @@ impl Account for Bip32Watch {
             self.account_addresses().ok(),
         )
         .with_property(AccountDescriptorProperty::XpubKeys, self.xpub_keys.clone().into())
+        .with_property(AccountDescriptorProperty::AccountIndex, self.account_index().into())
         .with_property(AccountDescriptorProperty::Ecdsa, self.ecdsa.into())
-        .with_property(AccountDescriptorProperty::DerivationMeta, self.derivation.address_derivation_meta().into());
+        .with_property(AccountDescriptorProperty::DerivationMeta, self.derivation.address_derivation_meta().into())
+        .with_property(AccountDescriptorProperty::DerivationPath, self.derivation_path().into())
+        .with_property(
+            AccountDescriptorProperty::ScriptType,
+            if self.kind == BIP32_P2SH_WATCH_ACCOUNT_KIND { "p2sh-p2pkh" } else { "p2pk" }.into(),
+        );
 
         Ok(descriptor)
     }
@@ -245,7 +246,14 @@ impl DerivationCapableAccount for Bip32Watch {
     }
 
     fn account_index(&self) -> u64 {
-        0
+        self.xpub_keys.first().map(|xpub| xpub.attrs().child_number.index() as u64).unwrap_or_default()
+    }
+}
+
+impl Bip32Watch {
+    fn derivation_path(&self) -> String {
+        let purpose = if self.kind == BIP32_P2SH_WATCH_ACCOUNT_KIND { 22 } else { 44 };
+        format!("m/{purpose}'/111111'/{}'", self.account_index())
     }
 }
 

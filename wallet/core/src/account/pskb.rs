@@ -165,6 +165,7 @@ pub async fn pskb_signer_for_address(
     sign_for_address: Option<&Address>,
     derivation_path: Option<DerivationPath>,
     key_fingerprint: Option<KeyFingerprint>,
+    p2sh_p2pkh: bool,
 ) -> Result<Bundle, Error> {
     let mut signed_bundle = Bundle::new();
 
@@ -211,7 +212,24 @@ pub async fn pskb_signer_for_address(
         // Create new reused values for each PSKT
         let reused_values = SigHashReusedValuesUnsync::new();
 
-        let sign = |signer_pskt: PSKT<Signer>| -> Result<PSKT<Signer>, Error> {
+        let sign = |mut signer_pskt: PSKT<Signer>| -> Result<PSKT<Signer>, Error> {
+            if p2sh_p2pkh {
+                for input_idx in 0..signer_pskt.inputs.len() {
+                    let address = if let Some(sign_addr) = sign_for_address {
+                        sign_addr
+                    } else {
+                        current_addresses
+                            .get(input_idx)
+                            .ok_or_else(|| Error::from(format!("No address found for input {input_idx}")))?
+                    };
+                    let public_key = signer.public_key(address).map_err(|e| Error::from(format!("Failed to get public key: {e}")))?;
+                    let redeem_script = std::iter::once(0x20)
+                        .chain(public_key.x_only_public_key().0.serialize())
+                        .chain(std::iter::once(0xac))
+                        .collect::<Vec<_>>();
+                    signer_pskt.set_redeem_script(input_idx, redeem_script).map_err(|e| Error::from(e.to_string()))?;
+                }
+            }
             signer_pskt
                 .pass_signature_sync(|tx, sighash| -> Result<Vec<SignInputOk>, String> {
                     tx.tx

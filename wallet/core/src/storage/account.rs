@@ -150,4 +150,28 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn test_storage_p2sh_account_storage_wrapper() -> Result<()> {
+        let kind: AccountKind = BIP32_P2SH_ACCOUNT_KIND.into();
+        let (id, storage_key) = make_account_hashes(from_data(&kind, &[0x22, 0x00, 0x01, 0x02]));
+        let payload = bip32::Payload::new(2, ExtendedPublicKeys::default(), false);
+        let storage = AccountStorage::try_new(
+            kind,
+            &id,
+            &storage_key,
+            AssocPrvKeyDataIds::None,
+            AccountSettings { name: Some("KIP-22".to_string()), meta: None },
+            payload,
+        )?;
+
+        let restored = StorageGuard::new(&storage).validate()?;
+        assert_eq!(restored.kind, BIP32_P2SH_ACCOUNT_KIND);
+        assert_eq!(restored.id, storage.id);
+        assert_eq!(restored.storage_key, storage.storage_key);
+        assert_eq!(restored.settings.name.as_deref(), Some("KIP-22"));
+        assert_eq!(restored.serialized, storage.serialized);
+
+        Ok(())
+    }
 }

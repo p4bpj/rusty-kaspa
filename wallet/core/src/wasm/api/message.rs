@@ -24,6 +24,58 @@ macro_rules! try_from {
     };
 }
 
+macro_rules! parse_account_create_args {
+    ($args:expr) => {{
+        (|| -> Result<(Secret, AccountCreateArgs)> {
+            let args = $args;
+            let wallet_secret = args.get_secret("walletSecret")?;
+            let kind = AccountKind::try_from(args.try_get_value("type")?.ok_or(Error::custom("type is required"))?)?;
+
+            let account_create_args = match kind.as_str() {
+                crate::account::BIP32_ACCOUNT_KIND | crate::account::BIP32_P2SH_ACCOUNT_KIND => {
+                    let prv_key_data_args = PrvKeyDataArgs {
+                        prv_key_data_id: args
+                            .try_get_prv_key_data_id("prvKeyDataId")?
+                            .ok_or(Error::custom("prvKeyDataId is required"))?,
+                        payment_secret: args.try_get_secret("paymentSecret")?,
+                    };
+                    let account_args = AccountCreateArgsBip32 {
+                        account_name: args.try_get_string("accountName")?,
+                        account_index: args.get_u64("accountIndex").ok(),
+                    };
+
+                    if kind == crate::account::BIP32_P2SH_ACCOUNT_KIND {
+                        AccountCreateArgs::Bip32P2sh { prv_key_data_args, account_args }
+                    } else {
+                        AccountCreateArgs::Bip32 { prv_key_data_args, account_args }
+                    }
+                }
+                crate::account::KEYPAIR_ACCOUNT_KIND => AccountCreateArgs::Keypair {
+                    prv_key_data_id: args.try_get_prv_key_data_id("prvKeyDataId")?.ok_or(Error::custom("prvKeyDataId is required"))?,
+                    account_name: args.try_get_string("accountName")?,
+                    ecdsa: args.get_bool("ecdsa").unwrap_or(false),
+                },
+                crate::account::BIP32_P2SH_WATCH_ACCOUNT_KIND => {
+                    let xpub_keys_value = args.try_get_value("xpubKeys")?.ok_or(Error::custom("xpubKeys is required"))?;
+                    let xpub_keys = Array::from(&xpub_keys_value)
+                        .iter()
+                        .map(|value| value.as_string().ok_or_else(|| Error::custom("xpubKeys must contain only strings")))
+                        .collect::<Result<Vec<_>>>()?;
+                    let account_args = AccountCreateArgsBip32Watch { account_name: args.try_get_string("accountName")?, xpub_keys };
+                    AccountCreateArgs::Bip32P2shWatch { account_args }
+                }
+                _ => {
+                    return Err(Error::custom(
+                        "only BIP32, KIP-22 P2SH, watch-only KIP-22 P2SH, and kaspa-keypair-standard accounts are supported",
+                    ));
+                }
+            };
+
+            Ok((wallet_secret, account_create_args))
+        })()
+    }};
+}
+
 #[wasm_bindgen(typescript_custom_section)]
 const TS_CATEGORY_WALLET: &'static str = r#"
 /**
@@ -1054,6 +1106,18 @@ declare! {
         paymentSecret?:string;
     } | {
         walletSecret: string;
+        type: "kaspa-bip32-p2sh-p2pkh";
+        accountName:string;
+        accountIndex?:number;
+        prvKeyDataId:string;
+        paymentSecret?:string;
+    } | {
+        walletSecret: string;
+        type: "kaspa-bip32-watch-p2sh-p2pkh";
+        accountName?:string;
+        xpubKeys:string[];
+    } | {
+        walletSecret: string;
         type: "kaspa-keypair-standard";
         accountName:string;
         prvKeyDataId:string;
@@ -1073,37 +1137,7 @@ declare! {
 }
 
 try_from! (args: IAccountsCreateRequest, AccountsCreateRequest, {
-    let wallet_secret = args.get_secret("walletSecret")?;
-
-    let kind = AccountKind::try_from(args.try_get_value("type")?.ok_or(Error::custom("type is required"))?)?;
-
-    let account_create_args = match kind.as_str() {
-        crate::account::BIP32_ACCOUNT_KIND => {
-            let prv_key_data_args = PrvKeyDataArgs {
-                prv_key_data_id: args.try_get_prv_key_data_id("prvKeyDataId")?.ok_or(Error::custom("prvKeyDataId is required"))?,
-                payment_secret: args.try_get_secret("paymentSecret")?,
-            };
-
-            let account_args = AccountCreateArgsBip32 {
-                account_name: args.try_get_string("accountName")?,
-                account_index: args.get_u64("accountIndex").ok(),
-            };
-
-            AccountCreateArgs::Bip32 { prv_key_data_args, account_args }
-
-        }
-        crate::account::KEYPAIR_ACCOUNT_KIND => {
-            AccountCreateArgs::Keypair {
-                prv_key_data_id: args.try_get_prv_key_data_id("prvKeyDataId")?.ok_or(Error::custom("prvKeyDataId is required"))?,
-                account_name: args.try_get_string("accountName")?,
-                ecdsa: args.get_bool("ecdsa").unwrap_or(false),
-            }
-        }
-        _ => {
-            return Err(Error::custom("only BIP32/kaspa-keypair-standard accounts are currently supported"));
-        }
-    };
-
+    let (wallet_secret, account_create_args) = parse_account_create_args!(args)?;
     Ok(AccountsCreateRequest { wallet_secret, account_create_args })
 });
 
@@ -1185,16 +1219,13 @@ declare! {
      *  
      * @category Wallet API
      */
-    export interface IAccountsImportRequest {
-        walletSecret: string;
-        // TODO
-    }
+    export type IAccountsImportRequest = IAccountsCreateRequest;
     "#,
 }
 
-try_from! ( _args: IAccountsImportRequest, AccountsImportRequest, {
-    unimplemented!();
-    // Ok(AccountsImportRequest { })
+try_from! (args: IAccountsImportRequest, AccountsImportRequest, {
+    let (wallet_secret, account_create_args) = parse_account_create_args!(args)?;
+    Ok(AccountsImportRequest { wallet_secret, account_create_args })
 });
 
 declare! {
@@ -1206,15 +1237,15 @@ declare! {
      * @category Wallet API
      */
     export interface IAccountsImportResponse {
-        // TODO
+        accountDescriptor : IAccountDescriptor;
     }
     "#,
 }
 
-try_from! ( _args: AccountsImportResponse, IAccountsImportResponse, {
-    unimplemented!();
-    // let response = IAccountsImportResponse::default();
-    // Ok(response)
+try_from! (args: AccountsImportResponse, IAccountsImportResponse, {
+    let response = IAccountsImportResponse::default();
+    response.set("accountDescriptor", &IAccountDescriptor::try_from(args.account_descriptor)?.into())?;
+    Ok(response)
 });
 
 // ---
