@@ -344,6 +344,7 @@ pub struct AccountsRenameResponse {}
 #[wasm_bindgen]
 pub enum AccountsDiscoveryKind {
     Bip44,
+    Bip44P2sh,
 }
 
 impl FromStr for AccountsDiscoveryKind {
@@ -351,6 +352,7 @@ impl FromStr for AccountsDiscoveryKind {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "bip44" => Ok(Self::Bip44),
+            "bip44-p2sh" | "bip44P2sh" => Ok(Self::Bip44P2sh),
             _ => Err(Error::custom(format!("Invalid discovery kind: {s}"))),
         }
     }

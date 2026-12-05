@@ -161,10 +161,18 @@ impl WalletDerivationManager {
         is_multisig: bool,
         account_index: u64,
     ) -> Result<(SecretKey, ExtendedKeyAttrs)> {
+        let purpose = if is_multisig { 45 } else { 44 };
+        Self::derive_extended_key_from_master_key_with_purpose(xprv_key, purpose, account_index)
+    }
+
+    pub fn derive_extended_key_from_master_key_with_purpose(
+        xprv_key: ExtendedPrivateKey<SecretKey>,
+        purpose: u32,
+        account_index: u64,
+    ) -> Result<(SecretKey, ExtendedKeyAttrs)> {
         let attrs = xprv_key.attrs();
 
-        let (extended_private_key, attrs) =
-            Self::create_extended_key(*xprv_key.private_key(), attrs.clone(), is_multisig, account_index)?;
+        let (extended_private_key, attrs) = Self::create_extended_key(*xprv_key.private_key(), attrs.clone(), purpose, account_index)?;
 
         Ok((extended_private_key, attrs))
     }
@@ -172,10 +180,9 @@ impl WalletDerivationManager {
     fn create_extended_key(
         mut private_key: SecretKey,
         mut attrs: ExtendedKeyAttrs,
-        is_multisig: bool,
+        purpose: u32,
         account_index: u64,
     ) -> Result<(SecretKey, ExtendedKeyAttrs)> {
-        let purpose = if is_multisig { 45 } else { 44 };
         let address_path = format!("{purpose}'/111111'/{account_index}'");
         let children = address_path.split('/');
         for child in children {
@@ -191,10 +198,19 @@ impl WalletDerivationManager {
         cosigner_index: Option<u32>,
         address_type: Option<AddressType>,
     ) -> Result<DerivationPath> {
-        if is_multisig && cosigner_index.is_none() {
+        let purpose = if is_multisig { 45 } else { 44 };
+        Self::build_derivate_path_with_purpose(purpose, account_index, cosigner_index, address_type)
+    }
+
+    pub fn build_derivate_path_with_purpose(
+        purpose: u32,
+        account_index: u64,
+        cosigner_index: Option<u32>,
+        address_type: Option<AddressType>,
+    ) -> Result<DerivationPath> {
+        if purpose == 45 && cosigner_index.is_none() {
             return Err("cosigner_index is required for multisig path derivation".to_string().into());
         }
-        let purpose = if is_multisig { 45 } else { 44 };
         let mut path = format!("m/{purpose}'/111111'/{account_index}'");
         if let Some(cosigner_index) = cosigner_index {
             path = format!("{path}/{}", cosigner_index)
@@ -363,8 +379,8 @@ impl WalletDerivationManagerTrait for WalletDerivationManager {
         let xprv_key = ExtendedPrivateKey::<SecretKey>::from_str(xprv)?;
         let attrs = xprv_key.attrs();
 
-        let (extended_private_key, attrs) =
-            Self::create_extended_key(*xprv_key.private_key(), attrs.clone(), is_multisig, account_index)?;
+        let purpose = if is_multisig { 45 } else { 44 };
+        let (extended_private_key, attrs) = Self::create_extended_key(*xprv_key.private_key(), attrs.clone(), purpose, account_index)?;
 
         let extended_public_key = ExtendedPublicKey { public_key: extended_private_key.get_public_key(), attrs };
 

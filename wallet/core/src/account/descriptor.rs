@@ -69,6 +69,8 @@ pub enum AccountDescriptorProperty {
     Ecdsa,
     DerivationMeta,
     Other(String),
+    DerivationPath,
+    ScriptType,
 }
 
 impl std::fmt::Display for AccountDescriptorProperty {
@@ -78,6 +80,8 @@ impl std::fmt::Display for AccountDescriptorProperty {
             AccountDescriptorProperty::XpubKeys => write!(f, "Xpub Keys"),
             AccountDescriptorProperty::Ecdsa => write!(f, "ECDSA"),
             AccountDescriptorProperty::DerivationMeta => write!(f, "Derivation Indexes"),
+            AccountDescriptorProperty::DerivationPath => write!(f, "Derivation Path"),
+            AccountDescriptorProperty::ScriptType => write!(f, "Script Type"),
             AccountDescriptorProperty::Other(other) => write!(f, "{}", other),
         }
     }

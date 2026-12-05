@@ -28,6 +28,12 @@ testnet KAS.
 
 `account create bip32 [<name>]` - Allows you to create additional HD wallet accounts linked to the default private key of your wallet.
 
+`account create bip32-p2sh-p2pkh [<name>]` - Creates a KIP-22 P2SH-P2PKH HD account linked to the selected private key. `bip32-p2sh` is accepted as a short alias.
+
+`account import mnemonic bip32-p2sh-p2pkh` - Imports a 24-word BIP39 mnemonic as a KIP-22 account. `bip32-p2sh` is accepted as a short alias.
+
+`account watch bip32-p2sh-p2pkh [<name>]` - Adds a watch-only KIP-22 account from its account-level extended public key. `bip32-p2sh` is accepted as a short alias.
+
 `address` - shows your selected account address
 
 Before you transact: `mute` option (enabled by default) toggles mute on/off. Mute enables terminal
@@ -38,6 +44,8 @@ command to enable specific event notification.
 
 `transfer <account-name> <amount>` - Transfers from the active to a different account. For example 'transfer p 1' will transfer 1 KAS from
 the selected account to an account named 'pete' (starts with a 'p' letter)
+
+Transfers work between P2PK and KIP-22 P2SH-P2PKH accounts. The selected account is the source; the named account is the destination. Each transfer is an on-chain transaction and pays the normal network fee.
 
 `send <address> <amount>` - Send funds to a destination address .
 

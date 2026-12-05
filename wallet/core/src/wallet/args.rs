@@ -100,6 +100,18 @@ export interface IAccountCreateArgs {
     type : "bip32";
     args : IAccountCreateArgsBip32;
     prvKeyDataArgs? : IPrvKeyDataArgs;
+} | {
+    type : "bip32-p2sh";
+    args : IAccountCreateArgsBip32;
+    prvKeyDataArgs? : IPrvKeyDataArgs;
+} | {
+    type : "bip32-p2sh-watch";
+    args : IAccountCreateArgsBip32Watch;
+}
+
+export interface IAccountCreateArgsBip32Watch {
+    accountName?: string;
+    xpubKeys: string[];
 }
 "#;
 
@@ -164,6 +176,13 @@ pub enum AccountCreateArgs {
         account_name: Option<String>,
         ecdsa: bool,
     },
+    Bip32P2sh {
+        prv_key_data_args: PrvKeyDataArgs,
+        account_args: AccountCreateArgsBip32,
+    },
+    Bip32P2shWatch {
+        account_args: AccountCreateArgsBip32Watch,
+    },
 }
 
 impl AccountCreateArgs {
@@ -176,6 +195,21 @@ impl AccountCreateArgs {
         let prv_key_data_args = PrvKeyDataArgs { prv_key_data_id, payment_secret };
         let account_args = AccountCreateArgsBip32 { account_name, account_index };
         AccountCreateArgs::Bip32 { prv_key_data_args, account_args }
+    }
+
+    pub fn new_bip32_p2sh(
+        prv_key_data_id: PrvKeyDataId,
+        payment_secret: Option<Secret>,
+        account_name: Option<String>,
+        account_index: Option<u64>,
+    ) -> Self {
+        let prv_key_data_args = PrvKeyDataArgs { prv_key_data_id, payment_secret };
+        let account_args = AccountCreateArgsBip32 { account_name, account_index };
+        AccountCreateArgs::Bip32P2sh { prv_key_data_args, account_args }
+    }
+
+    pub fn new_bip32_p2sh_watch(account_name: Option<String>, xpub_keys: Vec<String>) -> Self {
+        AccountCreateArgs::Bip32P2shWatch { account_args: AccountCreateArgsBip32Watch { account_name, xpub_keys } }
     }
 
     pub fn new_legacy(prv_key_data_id: PrvKeyDataId, account_name: Option<String>) -> Self {

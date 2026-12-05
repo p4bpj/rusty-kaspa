@@ -22,6 +22,7 @@ use kaspa_hashes::HASH_SIZE;
 // pub const ECDSA_SIGNATURE_SIZE: u64 = 64;
 // pub const SCHNORR_SIGNATURE_SIZE: u64 = 64;
 pub const SIGNATURE_SIZE: u64 = 1 + 64 + 1; //1 byte for OP_DATA_65 + 64 (length of signature) + 1 byte for sig hash type
+const P2SH_P2PKH_SIGNATURE_SCRIPT_OVERHEAD: usize = 1 + 34;
 
 /// MINIMUM_RELAY_TRANSACTION_FEE specifies the minimum transaction fee for a transaction to be accepted to
 /// the mempool and relayed. It is specified in sompi per 1kg (or 1000 grams) of transaction mass.
@@ -178,9 +179,10 @@ impl MassCalculator {
         input: &TransactionInput,
         version: u16,
         minimum_signatures: u16,
+        signature_script_overhead: usize,
     ) -> NonContextualMasses {
         let signature_size = SIGNATURE_SIZE * minimum_signatures.max(1) as u64;
-        let size = transaction_input_serialized_byte_size(input, version) + signature_size;
+        let size = transaction_input_serialized_byte_size(input, version) + signature_size + signature_script_overhead as u64;
         let compute_commit_mass = match input.compute_commit {
             ComputeCommit::SigopCount(sig_op_count) => sig_op_count.to_grams().value(),
             ComputeCommit::ComputeBudget(compute_budget) => compute_budget.to_grams().value(),
@@ -228,10 +230,17 @@ impl MassCalculator {
     ) -> Result<Mass> {
         let mut estimated_tx = tx.clone();
         let signature_script_len = SIGNATURE_SIZE as usize * minimum_signatures.max(1) as usize;
-        for input in estimated_tx.inputs.iter_mut() {
+        for (index, input) in estimated_tx.inputs.iter_mut().enumerate() {
             if input.signature_script.is_empty() {
                 // fill with dummy sig if input is unsigned
-                input.signature_script.resize(signature_script_len, 0);
+                let signature_script_overhead = utxos
+                    .get(index)
+                    .filter(|utxo| {
+                        kaspa_txscript::script_class::ScriptClass::is_pay_to_script_hash(utxo.utxo.script_public_key.script())
+                    })
+                    .map(|_| P2SH_P2PKH_SIGNATURE_SCRIPT_OVERHEAD)
+                    .unwrap_or_default();
+                input.signature_script.resize(signature_script_len + signature_script_overhead, 0);
             }
         }
         estimated_tx.finalize();

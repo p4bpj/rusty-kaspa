@@ -7,6 +7,7 @@ use crate::derivation::{AddressDerivationManager, AddressDerivationManagerTrait}
 use crate::imports::*;
 
 pub const BIP32_ACCOUNT_KIND: &str = "kaspa-bip32-standard";
+pub const BIP32_P2SH_ACCOUNT_KIND: &str = "kaspa-bip32-p2sh-p2pkh";
 
 pub struct Ctor {}
 
@@ -88,6 +89,7 @@ pub struct Bip32 {
     account_index: u64,
     xpub_keys: ExtendedPublicKeys,
     ecdsa: bool,
+    kind: AccountKind,
     derivation: Arc<AddressDerivationManager>,
 }
 
@@ -100,24 +102,27 @@ impl Bip32 {
         xpub_keys: ExtendedPublicKeys,
         ecdsa: bool,
     ) -> Result<Self> {
+        Self::try_new_with_kind(wallet, name, prv_key_data_id, account_index, xpub_keys, ecdsa, BIP32_ACCOUNT_KIND.into()).await
+    }
+
+    pub async fn try_new_with_kind(
+        wallet: &Arc<Wallet>,
+        name: Option<String>,
+        prv_key_data_id: PrvKeyDataId,
+        account_index: u64,
+        xpub_keys: ExtendedPublicKeys,
+        ecdsa: bool,
+        kind: AccountKind,
+    ) -> Result<Self> {
         let storable = Payload::new(account_index, xpub_keys.clone(), ecdsa);
         let settings = AccountSettings { name, ..Default::default() };
-        let (id, storage_key) = make_account_hashes(from_bip32(&prv_key_data_id, &storable));
+        let (id, storage_key) = make_account_hashes(from_bip32_kind(&prv_key_data_id, &storable, &kind));
         let inner = Arc::new(Inner::new(wallet, id, storage_key, settings));
 
-        let derivation = AddressDerivationManager::new(
-            wallet,
-            BIP32_ACCOUNT_KIND.into(),
-            &xpub_keys,
-            ecdsa,
-            account_index,
-            None,
-            1,
-            Default::default(),
-        )
-        .await?;
+        let derivation =
+            AddressDerivationManager::new(wallet, kind, &xpub_keys, ecdsa, account_index, None, 1, Default::default()).await?;
 
-        Ok(Self { inner, prv_key_data_id, account_index, xpub_keys, ecdsa, derivation })
+        Ok(Self { inner, prv_key_data_id, account_index, xpub_keys, ecdsa, kind, derivation })
     }
 
     pub async fn try_load(wallet: &Arc<Wallet>, storage: &AccountStorage, meta: Option<Arc<AccountMetadata>>) -> Result<Self> {
@@ -126,20 +131,12 @@ impl Bip32 {
         let inner = Arc::new(Inner::from_storage(wallet, storage));
 
         let Payload { account_index, xpub_keys, ecdsa, .. } = storable;
+        let kind = storage.kind;
 
         let address_derivation_indexes = meta.and_then(|meta| meta.address_derivation_indexes()).unwrap_or_default();
 
-        let derivation = AddressDerivationManager::new(
-            wallet,
-            BIP32_ACCOUNT_KIND.into(),
-            &xpub_keys,
-            ecdsa,
-            account_index,
-            None,
-            1,
-            address_derivation_indexes,
-        )
-        .await?;
+        let derivation =
+            AddressDerivationManager::new(wallet, kind, &xpub_keys, ecdsa, account_index, None, 1, address_derivation_indexes).await?;
 
         // TODO - is this needed?
         let _prv_key_data_info = wallet
@@ -149,7 +146,7 @@ impl Bip32 {
             .await?
             .ok_or_else(|| Error::PrivateKeyNotFound(prv_key_data_id))?;
 
-        Ok(Self { inner, prv_key_data_id, account_index, xpub_keys, ecdsa, derivation })
+        Ok(Self { inner, prv_key_data_id, account_index, xpub_keys, ecdsa, kind, derivation })
     }
 
     pub fn get_address_range_for_scan(&self, range: std::ops::Range<u32>) -> Result<Vec<Address>> {
@@ -166,7 +163,7 @@ impl Account for Bip32 {
     }
 
     fn account_kind(&self) -> AccountKind {
-        BIP32_ACCOUNT_KIND.into()
+        self.kind
     }
 
     // fn xpub_keys(&self) -> Option<&ExtendedPublicKeys> {
@@ -218,14 +215,8 @@ impl Account for Bip32 {
     fn to_storage(&self) -> Result<AccountStorage> {
         let settings = self.context().settings.clone();
         let storable = Payload::new(self.account_index, self.xpub_keys.clone(), self.ecdsa);
-        let storage = AccountStorage::try_new(
-            BIP32_ACCOUNT_KIND.into(),
-            self.id(),
-            self.storage_key(),
-            self.prv_key_data_id.into(),
-            settings,
-            storable,
-        )?;
+        let storage =
+            AccountStorage::try_new(self.kind, self.id(), self.storage_key(), self.prv_key_data_id.into(), settings, storable)?;
 
         Ok(storage)
     }
@@ -237,7 +228,7 @@ impl Account for Bip32 {
 
     fn descriptor(&self) -> Result<AccountDescriptor> {
         let descriptor = AccountDescriptor::new(
-            BIP32_ACCOUNT_KIND.into(),
+            self.kind,
             *self.id(),
             self.name(),
             self.balance(),
@@ -249,13 +240,25 @@ impl Account for Bip32 {
         .with_property(AccountDescriptorProperty::AccountIndex, self.account_index.into())
         .with_property(AccountDescriptorProperty::XpubKeys, self.xpub_keys.clone().into())
         .with_property(AccountDescriptorProperty::Ecdsa, self.ecdsa.into())
-        .with_property(AccountDescriptorProperty::DerivationMeta, self.derivation.address_derivation_meta().into());
+        .with_property(AccountDescriptorProperty::DerivationMeta, self.derivation.address_derivation_meta().into())
+        .with_property(AccountDescriptorProperty::DerivationPath, self.derivation_path().into())
+        .with_property(
+            AccountDescriptorProperty::ScriptType,
+            if self.kind == BIP32_P2SH_ACCOUNT_KIND { "p2sh-p2pkh" } else { "p2pk" }.into(),
+        );
 
         Ok(descriptor)
     }
 
     fn as_derivation_capable(self: Arc<Self>) -> Result<Arc<dyn DerivationCapableAccount>> {
         Ok(self.clone())
+    }
+}
+
+impl Bip32 {
+    fn derivation_path(&self) -> String {
+        let purpose = if self.kind == BIP32_P2SH_ACCOUNT_KIND { 22 } else { 44 };
+        format!("m/{purpose}'/111111'/{}'", self.account_index)
     }
 }
 

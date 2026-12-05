@@ -784,8 +784,14 @@ impl Generator {
         let input = TransactionInput::new_with_mass(utxo.outpoint.clone().into(), vec![], 0, self.inner.compute_commit);
         let input_amount = utxo.amount();
         // input
-        let input_non_contextual_masses =
-            calc.calc_non_contextual_masses_for_client_transaction_input(&input, self.inner.version, self.inner.minimum_signatures);
+        let signature_script_overhead =
+            if kaspa_txscript::script_class::ScriptClass::is_pay_to_script_hash(utxo.script_public_key.script()) { 1 + 34 } else { 0 };
+        let input_non_contextual_masses = calc.calc_non_contextual_masses_for_client_transaction_input(
+            &input,
+            self.inner.version,
+            self.inner.minimum_signatures,
+            signature_script_overhead,
+        );
         // input + aggregated + change output (candidate)
         let candidate_relay_non_contextual_masses = data.aggregate_non_contextual_masses
             + input_non_contextual_masses

@@ -143,19 +143,27 @@ pub fn sign_with_multiple_v2(mut mutable_tx: SignableTransaction, privkeys: &[[u
         let schnorr_key = secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, privkey).unwrap();
         let schnorr_public_key = schnorr_key.public_key().x_only_public_key().0;
         let script_pub_key_script = once(0x20).chain(schnorr_public_key.serialize()).chain(once(0xac)).collect_vec();
-        map.insert(script_pub_key_script, schnorr_key);
+        map.insert(script_pub_key_script, (schnorr_key, None));
+
+        let redeem_script = p2sh_p2pkh_redeem_script(&schnorr_public_key);
+        map.insert(p2sh_script_public_key(&redeem_script), (schnorr_key, Some(redeem_script)));
     }
 
     let reused_values = SigHashReusedValuesUnsync::new();
     let mut additional_signatures_required = false;
     for i in 0..mutable_tx.tx.inputs.len() {
         let script = mutable_tx.entries[i].as_ref().unwrap().script_public_key.script();
-        if let Some(schnorr_key) = map.get(script) {
+        if let Some((schnorr_key, redeem_script)) = map.get(script) {
             let sig_hash = calc_schnorr_signature_hash(&mutable_tx.as_verifiable(), i, SIG_HASH_ALL, &reused_values);
             let msg = secp256k1::Message::from_digest_slice(sig_hash.as_bytes().as_slice()).unwrap();
             let sig: [u8; 64] = *schnorr_key.sign_schnorr(msg).as_ref();
             // This represents OP_DATA_65 <SIGNATURE+SIGHASH_TYPE> (since signature length is 64 bytes and SIGHASH_TYPE is one byte)
-            mutable_tx.tx.inputs[i].signature_script = std::iter::once(65u8).chain(sig).chain([SIG_HASH_ALL.to_u8()]).collect();
+            let mut signature_script = std::iter::once(65u8).chain(sig).chain([SIG_HASH_ALL.to_u8()]).collect_vec();
+            if let Some(redeem_script) = redeem_script {
+                signature_script.push(redeem_script.len() as u8);
+                signature_script.extend_from_slice(redeem_script);
+            }
+            mutable_tx.tx.inputs[i].signature_script = signature_script;
         } else {
             additional_signatures_required = true;
         }
@@ -173,7 +181,30 @@ pub fn sign_input(tx: &impl VerifiableTransaction, input_index: usize, private_k
     let sig: [u8; 64] = *schnorr_key.sign_schnorr(msg).as_ref();
 
     // This represents OP_DATA_65 <SIGNATURE+SIGHASH_TYPE> (since signature length is 64 bytes and SIGHASH_TYPE is one byte)
-    std::iter::once(65u8).chain(sig).chain([hash_type.to_u8()]).collect()
+    let mut signature_script = std::iter::once(65u8).chain(sig).chain([hash_type.to_u8()]).collect_vec();
+    let keypair = secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, private_key).unwrap();
+    let public_key = keypair.public_key().x_only_public_key().0;
+    let redeem_script = p2sh_p2pkh_redeem_script(&public_key);
+    if let Some((_, entry)) = tx.populated_inputs().nth(input_index)
+        && entry.script_public_key.script() == p2sh_script_public_key(&redeem_script)
+    {
+        signature_script.push(redeem_script.len() as u8);
+        signature_script.extend_from_slice(&redeem_script);
+    }
+    signature_script
+}
+
+fn p2sh_p2pkh_redeem_script(public_key: &secp256k1::XOnlyPublicKey) -> Vec<u8> {
+    std::iter::once(0x20).chain(public_key.serialize()).chain(std::iter::once(0xac)).collect()
+}
+
+fn p2sh_script_public_key(redeem_script: &[u8]) -> Vec<u8> {
+    let script_hash = kaspa_hashes::blake2b_simd::Params::new().hash_length(32).to_state().update(redeem_script).finalize();
+    std::iter::once(0xaa)
+        .chain(std::iter::once(0x20))
+        .chain(script_hash.as_bytes().iter().copied())
+        .chain(std::iter::once(0x87))
+        .collect()
 }
 
 pub fn verify(tx: &impl VerifiableTransaction) -> Result<(), Error> {
@@ -276,6 +307,46 @@ mod tests {
         );
 
         assert!(verify(&signed_tx.as_verifiable()).is_ok());
+    }
+
+    #[test]
+    fn test_sign_with_multiple_v2_p2sh_p2pkh() {
+        let secret_key = secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+        let keypair = secp256k1::Keypair::from_secret_key(secp256k1::SECP256K1, &secret_key);
+        let public_key = keypair.public_key().x_only_public_key().0;
+        let redeem_script = p2sh_p2pkh_redeem_script(&public_key);
+        let script_public_key = ScriptPublicKey::new(0, p2sh_script_public_key(&redeem_script).into());
+        let utxo_entry = UtxoEntry::new(1_000, script_public_key.clone(), 0, false, None);
+
+        let make_signable_transaction = || {
+            let tx = Transaction::new(
+                0,
+                vec![TransactionInput {
+                    previous_outpoint: TransactionOutpoint { transaction_id: TransactionId::default(), index: 0 },
+                    signature_script: vec![],
+                    sequence: 0,
+                    compute_commit: SigopCount(1).into(),
+                }],
+                vec![TransactionOutput { value: 900, script_public_key: script_public_key.clone(), covenant: None }],
+                0,
+                SubnetworkId::default(),
+                0,
+                vec![],
+            );
+            SignableTransaction::with_entries(tx, vec![utxo_entry.clone()])
+        };
+
+        let signed = sign_with_multiple_v2(make_signable_transaction(), &[secret_key.secret_bytes()]).fully_signed().unwrap();
+        let signature_script = &signed.tx.inputs[0].signature_script;
+
+        assert_eq!(signature_script.len(), 101);
+        assert_eq!(signature_script[0], 65);
+        assert_eq!(signature_script[66], redeem_script.len() as u8);
+        assert_eq!(&signature_script[67..], redeem_script.as_slice());
+
+        let wrong_secret_key = secp256k1::SecretKey::from_slice(&[8; 32]).unwrap();
+        let partially_signed = sign_with_multiple_v2(make_signable_transaction(), &[wrong_secret_key.secret_bytes()]);
+        assert!(matches!(partially_signed, Signed::Partially(_)));
     }
 
     #[test]

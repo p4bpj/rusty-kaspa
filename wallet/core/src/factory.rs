@@ -31,10 +31,12 @@ pub fn factories() -> &'static FactoryMap {
 
         let factories: &[(AccountKind, Arc<dyn Factory + Sync + Send + 'static>)] = &[
             (BIP32_ACCOUNT_KIND.into(), Arc::new(bip32::Ctor {})),
+            (BIP32_P2SH_ACCOUNT_KIND.into(), Arc::new(bip32::Ctor {})),
             (LEGACY_ACCOUNT_KIND.into(), Arc::new(legacy::Ctor {})),
             (MULTISIG_ACCOUNT_KIND.into(), Arc::new(multisig::Ctor {})),
             (KEYPAIR_ACCOUNT_KIND.into(), Arc::new(keypair::Ctor {})),
             (BIP32_WATCH_ACCOUNT_KIND.into(), Arc::new(bip32watch::Ctor {})),
+            (BIP32_P2SH_WATCH_ACCOUNT_KIND.into(), Arc::new(bip32watch::Ctor {})),
         ];
 
         let external = EXTERNAL.get_or_init(|| Mutex::new(AHashMap::new())).lock().unwrap().clone();

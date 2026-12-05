@@ -111,8 +111,16 @@ where
 
 /// Create deterministic hashes from BIP32 account data.
 pub fn from_bip32<const N: usize>(prv_key_data_id: &PrvKeyDataId, data: &bip32::Payload) -> [Hash; N] {
+    from_bip32_kind(prv_key_data_id, data, &bip32::BIP32_ACCOUNT_KIND.into())
+}
+
+pub fn from_bip32_kind<const N: usize>(
+    prv_key_data_id: &PrvKeyDataId,
+    data: &bip32::Payload,
+    account_kind: &AccountKind,
+) -> [Hash; N] {
     let hashable = DeterministicHashData {
-        account_kind: &bip32::BIP32_ACCOUNT_KIND.into(),
+        account_kind,
         prv_key_data_ids: &Some([*prv_key_data_id]),
         ecdsa: Some(data.ecdsa),
         account_index: Some(data.account_index),
@@ -192,8 +200,12 @@ pub fn from_public_key<const N: usize>(account_kind: &AccountKind, public_key: &
 
 /// Create deterministic hashes from bip32-watch.
 pub fn from_bip32_watch<const N: usize>(public_key: &PublicKey) -> [Hash; N] {
+    from_bip32_watch_kind(public_key, &bip32watch::BIP32_WATCH_ACCOUNT_KIND.into())
+}
+
+pub fn from_bip32_watch_kind<const N: usize>(public_key: &PublicKey, account_kind: &AccountKind) -> [Hash; N] {
     let hashable: DeterministicHashData<[PrvKeyDataId; 0]> = DeterministicHashData {
-        account_kind: &bip32watch::BIP32_WATCH_ACCOUNT_KIND.into(),
+        account_kind,
         prv_key_data_ids: &None,
         ecdsa: None,
         account_index: Some(0),

@@ -951,9 +951,10 @@ mod tests {
     use kaspa_consensus_core::mass::{
         ComputeBudget, SCRIPT_UNITS_PER_COMPUTE_BUDGET_UNIT, SCRIPT_UNITS_PER_GRAM, ScriptUnits, SigopCount,
     };
+    use kaspa_consensus_core::sign::sign_with_multiple_v2;
     use kaspa_consensus_core::tx::{
-        ComputeCommit, MutableTransaction, PopulatedTransaction, ScriptPublicKey, Transaction, TransactionId, TransactionInput,
-        TransactionOutpoint, TransactionOutput,
+        ComputeCommit, MutableTransaction, PopulatedTransaction, ScriptPublicKey, SignableTransaction, Transaction, TransactionId,
+        TransactionInput, TransactionOutpoint, TransactionOutput,
     };
     use kaspa_core::assert_match;
     use kaspa_utils::hex::FromHex;
@@ -1895,6 +1896,61 @@ mod tests {
         let redeem_script = ScriptBuilder::new().add_op(OpCheckSig).unwrap().drain();
         let p2sh = pay_to_script_hash_script(&redeem_script);
         assert_eq!(p2sh_sig_scanner(&malformed_push, &p2sh), 0, "malformed sigscript");
+    }
+
+    #[test]
+    fn test_p2sh_p2pkh_signature_script_executes() {
+        let secret_key = secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+        let keypair = secp256k1::Keypair::from_secret_key(secp256k1::SECP256K1, &secret_key);
+        let public_key = keypair.public_key().x_only_public_key().0.serialize();
+        let redeem_script = ScriptBuilder::new().add_data(&public_key).unwrap().add_op(OpCheckSig).unwrap().drain();
+        let script_public_key = pay_to_script_hash_script(&redeem_script);
+        let utxo_entry = UtxoEntry::new(1_000, script_public_key.clone(), 0, false, None);
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput {
+                previous_outpoint: TransactionOutpoint { transaction_id: TransactionId::default(), index: 0 },
+                signature_script: vec![],
+                sequence: 0,
+                compute_commit: SigopCount(1).into(),
+            }],
+            vec![TransactionOutput { value: 900, script_public_key: script_public_key.clone(), covenant: None }],
+            0,
+            Default::default(),
+            0,
+            vec![],
+        );
+        let signable = SignableTransaction::with_entries(tx, vec![utxo_entry.clone()]);
+        let signed = sign_with_multiple_v2(signable, &[secret_key.secret_bytes()]).fully_signed().unwrap();
+        let mut signed_tx = signed.tx;
+
+        assert_eq!(signed_tx.inputs[0].signature_script[66], redeem_script.len() as u8);
+        assert_eq!(&signed_tx.inputs[0].signature_script[67..], redeem_script.as_slice());
+
+        let sig_cache = Cache::new(10_000);
+        let reused_values = SigHashReusedValuesUnsync::new();
+        let populated_tx = PopulatedTransaction::new(&signed_tx, vec![utxo_entry.clone()]);
+        let mut engine = TxScriptEngine::from_transaction_input(
+            &populated_tx,
+            &signed_tx.inputs[0],
+            0,
+            &utxo_entry,
+            EngineCtx::new(&sig_cache).with_reused(&reused_values),
+            Default::default(),
+        );
+        assert_eq!(engine.execute(), Ok(()));
+
+        signed_tx.inputs[0].signature_script[67] ^= 0x01;
+        let populated_tx = PopulatedTransaction::new(&signed_tx, vec![utxo_entry.clone()]);
+        let mut engine = TxScriptEngine::from_transaction_input(
+            &populated_tx,
+            &signed_tx.inputs[0],
+            0,
+            &utxo_entry,
+            EngineCtx::new(&sig_cache).with_reused(&reused_values),
+            Default::default(),
+        );
+        assert!(engine.execute().is_err());
     }
 
     #[test]

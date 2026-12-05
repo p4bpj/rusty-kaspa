@@ -41,7 +41,15 @@ pub fn sign_with_multiple_v3<'a>(tx: &'a Transaction, privkeys: &[[u8; 32]]) -> 
         let schnorr_key = secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, privkey).unwrap();
         let schnorr_public_key = schnorr_key.public_key().x_only_public_key().0;
         let script_pub_key_script = once(0x20).chain(schnorr_public_key.serialize()).chain(once(0xac)).collect_vec();
-        map.insert(script_pub_key_script, schnorr_key);
+        map.insert(script_pub_key_script, (schnorr_key, None));
+        let redeem_script = std::iter::once(0x20).chain(schnorr_public_key.serialize()).chain(once(0xac)).collect_vec();
+        let script_hash = kaspa_hashes::blake2b_simd::Params::new().hash_length(32).to_state().update(&redeem_script).finalize();
+        let p2sh_script = std::iter::once(0xaa)
+            .chain(std::iter::once(0x20))
+            .chain(script_hash.as_bytes().iter().copied())
+            .chain(std::iter::once(0x87))
+            .collect_vec();
+        map.insert(p2sh_script, (schnorr_key, Some(redeem_script)));
     }
 
     let reused_values = SigHashReusedValuesUnsync::new();
@@ -60,12 +68,17 @@ pub fn sign_with_multiple_v3<'a>(tx: &'a Transaction, privkeys: &[[u8; 32]]) -> 
                 }
             };
             let script = script_pub_key.script();
-            if let Some(schnorr_key) = map.get(script) {
+            if let Some((schnorr_key, redeem_script)) = map.get(script) {
                 let sig_hash = calc_schnorr_signature_hash(&populated_transaction, i, SIG_HASH_ALL, &reused_values);
                 let msg = secp256k1::Message::from_digest_slice(sig_hash.as_bytes().as_slice()).unwrap();
                 let sig: [u8; 64] = *schnorr_key.sign_schnorr(msg).as_ref();
                 // This represents OP_DATA_65 <SIGNATURE+SIGHASH_TYPE> (since signature length is 64 bytes and SIGHASH_TYPE is one byte)
-                tx.set_signature_script(i, std::iter::once(65u8).chain(sig).chain([SIG_HASH_ALL.to_u8()]).collect())?;
+                let mut signature_script = std::iter::once(65u8).chain(sig).chain([SIG_HASH_ALL.to_u8()]).collect_vec();
+                if let Some(redeem_script) = redeem_script {
+                    signature_script.push(redeem_script.len() as u8);
+                    signature_script.extend_from_slice(redeem_script);
+                }
+                tx.set_signature_script(i, signature_script)?;
             } else {
                 additional_signatures_required = true;
             }

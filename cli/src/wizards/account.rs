@@ -2,7 +2,7 @@ use crate::cli::KaspaCli;
 use crate::imports::*;
 use crate::result::Result;
 use kaspa_bip32::{Language, Mnemonic, WordCount};
-use kaspa_wallet_core::account::MULTISIG_ACCOUNT_KIND;
+use kaspa_wallet_core::account::{BIP32_ACCOUNT_KIND, BIP32_P2SH_ACCOUNT_KIND, LEGACY_ACCOUNT_KIND, MULTISIG_ACCOUNT_KIND};
 use kaspa_wallet_core::storage::keydata::PrvKeyDataVariantKind;
 // use kaspa_wallet_core::runtime::wallet::AccountCreateArgsBip32;
 // use kaspa_wallet_core::runtime::{PrvKeyDataArgs, PrvKeyDataCreateArgs};
@@ -46,13 +46,31 @@ pub(crate) async fn create(
         None
     };
 
-    let account_create_args_bip32 = AccountCreateArgsBip32::new(name, None);
-    let account =
-        wallet.create_account_bip32(&wallet_secret, prv_key_data_info.id, payment_secret.as_ref(), account_create_args_bip32).await?;
+    let account_create_args = account_create_args_for_kind(&account_kind, prv_key_data_info.id, payment_secret, name)?;
+    let wallet_guard = wallet.guard();
+    let guard = wallet_guard.lock().await;
+    let account = wallet.create_account(&wallet_secret, account_create_args, true, &guard).await?;
 
     tprintln!(ctx, "\naccount created: {}\n", account.get_list_string()?);
     wallet.select(Some(&account)).await?;
     Ok(())
+}
+
+fn account_create_args_for_kind(
+    account_kind: &AccountKind,
+    prv_key_data_id: PrvKeyDataId,
+    payment_secret: Option<Secret>,
+    account_name: Option<String>,
+) -> Result<AccountCreateArgs> {
+    let account_args = AccountCreateArgsBip32::new(account_name.clone(), None);
+    let prv_key_data_args = PrvKeyDataArgs::new(prv_key_data_id, payment_secret);
+
+    match account_kind.as_ref() {
+        BIP32_ACCOUNT_KIND => Ok(AccountCreateArgs::Bip32 { prv_key_data_args, account_args }),
+        BIP32_P2SH_ACCOUNT_KIND => Ok(AccountCreateArgs::Bip32P2sh { prv_key_data_args, account_args }),
+        LEGACY_ACCOUNT_KIND => Ok(AccountCreateArgs::Legacy { prv_key_data_id, account_name }),
+        _ => Err(Error::Custom(format!("account creation is not supported for type '{account_kind}'"))),
+    }
 }
 
 async fn create_multisig(ctx: &Arc<KaspaCli>, account_name: Option<String>, mnemonic_phrase_word_count: WordCount) -> Result<()> {
@@ -87,7 +105,7 @@ async fn create_multisig(ctx: &Arc<KaspaCli>, account_name: Option<String>, mnem
     Ok(())
 }
 
-pub(crate) async fn bip32_watch(ctx: &Arc<KaspaCli>, name: Option<&str>) -> Result<()> {
+pub(crate) async fn bip32_watch(ctx: &Arc<KaspaCli>, name: Option<&str>, account_kind: AccountKind) -> Result<()> {
     let term = ctx.term();
     let wallet = ctx.wallet();
 
@@ -107,7 +125,7 @@ pub(crate) async fn bip32_watch(ctx: &Arc<KaspaCli>, name: Option<&str>) -> Resu
     }
 
     let account_create_args_bip32_watch = AccountCreateArgsBip32Watch::new(name, xpub_keys);
-    let account = wallet.create_account_bip32_watch(&wallet_secret, account_create_args_bip32_watch).await?;
+    let account = wallet.create_account_bip32_watch_with_kind(&wallet_secret, account_create_args_bip32_watch, account_kind).await?;
 
     tprintln!(ctx, "\naccount created: {}\n", account.get_list_string()?);
     wallet.select(Some(&account)).await?;
@@ -144,4 +162,25 @@ pub(crate) async fn multisig_watch(ctx: &Arc<KaspaCli>, name: Option<&str>) -> R
     tprintln!(ctx, "\naccount created: {}\n", account.get_list_string()?);
     wallet.select(Some(&account)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_creation_uses_kip22_p2sh_variant() {
+        let account_kind: AccountKind = BIP32_P2SH_ACCOUNT_KIND.into();
+        let args = account_create_args_for_kind(&account_kind, PrvKeyDataId::new(1), None, Some("p2sh".to_owned())).unwrap();
+        assert!(
+            matches!(args, AccountCreateArgs::Bip32P2sh { account_args, .. } if account_args.account_name.as_deref() == Some("p2sh"))
+        );
+    }
+
+    #[test]
+    fn default_bip32_creation_keeps_the_p2pk_variant() {
+        let account_kind: AccountKind = BIP32_ACCOUNT_KIND.into();
+        let args = account_create_args_for_kind(&account_kind, PrvKeyDataId::new(1), None, Some("p2pk".to_owned())).unwrap();
+        assert!(matches!(args, AccountCreateArgs::Bip32 { account_args, .. } if account_args.account_name.as_deref() == Some("p2pk")));
+    }
 }

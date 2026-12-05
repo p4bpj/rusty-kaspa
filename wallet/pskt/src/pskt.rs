@@ -301,6 +301,12 @@ impl PSKT<Updater> {
 }
 
 impl PSKT<Signer> {
+    pub fn set_redeem_script(&mut self, input_index: usize, redeem_script: Vec<u8>) -> Result<(), Error> {
+        let input = self.inner_pskt.inputs.get_mut(input_index).ok_or(Error::OutOfBounds)?;
+        input.redeem_script = Some(redeem_script);
+        Ok(())
+    }
+
     // todo use iterator instead of vector
     pub fn pass_signature_sync<SignFn, E>(mut self, sign_fn: SignFn) -> Result<Self, E>
     where
@@ -542,10 +548,21 @@ pub struct TxNotFinalized {}
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
-    // #[test]
-    // fn it_works() {
-    //     let result = add(2, 2);
-    //     assert_eq!(result, 4);
-    // }
+    #[test]
+    fn test_redeem_script_survives_pskt_import_export() {
+        let redeem_script = vec![
+            0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+            32, 0xac,
+        ];
+        let mut signer = PSKT::<Creator>::default().constructor().input(Input::default()).signer();
+
+        signer.set_redeem_script(0, redeem_script.clone()).unwrap();
+        assert!(matches!(signer.set_redeem_script(1, redeem_script.clone()), Err(Error::OutOfBounds)));
+
+        let exported = signer.to_hex().unwrap();
+        let imported = PSKT::<Signer>::from_hex(&exported).unwrap();
+        assert_eq!(imported.inputs[0].redeem_script.as_deref(), Some(redeem_script.as_slice()));
+    }
 }
